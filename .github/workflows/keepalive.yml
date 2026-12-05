@@ -2,25 +2,48 @@ name: Supabase Keep-Alive Zaalvoetbal
 
 on:
   schedule:
-    - cron: '0 9 */3 * *'   # elke 3 dagen om 09:00 UTC
+    - cron: '17 6 * * *'   # elke dag om 06:17 UTC
   workflow_dispatch:
+
+permissions:
+  actions: write   # nodig om deze workflow zelf actief te houden
+  contents: read
 
 jobs:
   ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Update keep-alive timestamp
+      - name: Supabase pingen (met herkansing)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          status=$(curl -s -o response.json -w "%{http_code}" \
-            -X PATCH "${{ secrets.SUPABASE_URL }}/rest/v1/settings?key=eq.last_keepalive_ping" \
-            -H "apikey: ${{ secrets.SUPABASE_ANON_KEY }}" \
-            -H "Authorization: Bearer ${{ secrets.SUPABASE_ANON_KEY }}" \
-            -H "Content-Type: application/json" \
-            -H "Prefer: return=minimal" \
-            -d "{\"value\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}")
-          echo "HTTP status: $status"
-          if [ "$status" -ge 400 ]; then
-            cat response.json
-            exit 1
-          fi
-          echo "Keep-alive succesvol om $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          for poging in 1 2 3; do
+            status=$(curl -s -o response.json -w "%{http_code}" \
+              -X PATCH "$SUPABASE_URL/rest/v1/settings?key=eq.last_keepalive_ping" \
+              -H "apikey: $SUPABASE_ANON_KEY" \
+              -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+              -H "Content-Type: application/json" \
+              -H "Prefer: return=minimal" \
+              -d "{\"value\": \"$now\"}")
+            echo "Poging $poging: HTTP $status"
+            if [ "$status" -lt 400 ] && [ "$status" -ne 000 ]; then
+              echo "Keep-alive gelukt om $now"
+              exit 0
+            fi
+            cat response.json || true
+            sleep 30
+          done
+          echo "::error::Supabase reageert niet. Staat het project op pauze? Controleer https://supabase.com/dashboard"
+          exit 1
+
+      - name: Deze workflow actief houden bij GitHub
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub zet geplande workflows uit na 60 dagen zonder activiteit in de repo.
+          # Door de workflow via de API opnieuw 'aan' te zetten, begint die teller opnieuw.
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable" \
+            && echo "Workflow opnieuw bevestigd als actief"
